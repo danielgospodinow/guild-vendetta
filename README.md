@@ -77,7 +77,12 @@ At character select, open **AddOns** and make sure *Guild Vendetta* is ticked. I
 Open the window with `/gv` or the minimap button. It has two tabs:
 
 - **Vendetta list:** every enemy on the list, ranked by how many guildmates they've killed. Each row shows the enemy's score (their kills on us vs. our kills on them, for example `3-1`), their last known level, every guildmate they've killed, and where and when they last struck. Click a row to see that enemy's full history: each kill with its place, coordinates and attackers, and each time a guildmate took them down. The `[x]` on a row removes that enemy for the whole guild, after a confirmation.
+
+  <img src="docs/screenshots/vendetta-list.webp" width="700" alt="The Vendetta list tab: enemies with their score, level, victims, zone and time of the last kill">
+
 - **Revengers:** guildmates ranked by how many listed enemies they've helped take down.
+
+  <img src="docs/screenshots/revengers.webp" width="700" alt="The Revengers tab: guildmates ranked by successful vendettas">
 
 The footer shows when the list last synced and from whom. **Settings** (also under *Options → AddOns*) turns the screen flash, warning message, sound and guild chat announcements on or off, and sets how often the same enemy can trigger an alert.
 
