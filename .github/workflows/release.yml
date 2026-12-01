@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch: # uploads the current VERSION to CurseForge by hand
 
 permissions:
   contents: write
@@ -13,7 +14,11 @@ concurrency:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      new: ${{ steps.version.outputs.new }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Skip if this VERSION is already released
@@ -42,3 +47,22 @@ jobs:
         run: |
           gh release create "v$V" "dist/GuildVendetta-$V.zip" \
             --title "$V" --target "$GITHUB_SHA" --generate-notes
+
+  # Its own job, so a failed upload can be re-run after the GitHub release already exists.
+  curseforge:
+    needs: release
+    if: vars.CURSEFORGE_PROJECT_ID != '' && (needs.release.outputs.new == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CF_API_KEY: ${{ secrets.CURSE_FORGE_API_KEY }}
+          CF_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+          V: ${{ needs.release.outputs.version }}
+        run: |
+          gh release download "v$V" --pattern "GuildVendetta-$V.zip" --dir dist
+          gh release view "v$V" --json body --jq .body > dist/changelog.md
+          scripts/upload-curseforge.sh "dist/GuildVendetta-$V.zip" dist/changelog.md

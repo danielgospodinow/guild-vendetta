@@ -399,6 +399,11 @@ The version lives in one place, the `VERSION` file (`MAJOR.MINOR.PATCH`). The ad
 
 - **Pull requests:** CI runs both tests and checks `VERSION`. A PR that changes anything under `addon/` must raise `VERSION` above `main`'s. Docs-only PRs don't need to.
 - **Releases:** every push to `main` runs the release workflow. If `VERSION` hasn't been released yet, it runs the tests, builds `GuildVendetta-<version>.zip` (only the addon folder) and publishes it as release `v<version>`, with notes generated from the merged PRs. If that version already exists, it does nothing.
+- **CurseForge:** after a release, the same workflow uploads that zip to CurseForge, marked for the WoW: Forever version in the TOC. It needs, in the repo's Actions settings:
+  - the secret `CURSE_FORGE_API_KEY`: an [author API token](https://authors.curseforge.com/account/api-tokens);
+  - the variable `CURSEFORGE_PROJECT_ID`: the number under **About Project** on the CurseForge page. Without it the upload is skipped.
+
+  If only the upload fails, use **Re-run failed jobs**. To upload the current version by hand, run the **Release** workflow from the Actions tab; don't do that for a version CurseForge already has, or it may be listed twice.
 
 To build the zip locally:
 
