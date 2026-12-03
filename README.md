@@ -2,6 +2,8 @@
 
 A **World of Warcraft: Forever** addon that keeps a guild-shared **vendetta list**: every enemy player who has killed you or one of your guildmates in world PvP. When someone on the list comes near you, the addon flashes your screen red, shows a raid-warning style message, and plays a warning sound.
 
+**Download:** [CurseForge](https://www.curseforge.com/wow/addons/guild-vendetta-forever) or [GitHub releases](https://github.com/danielgospodinow/guild-vendetta/releases/latest) · **How it syncs without a server:** [A WoW Addon's Distributed Log Problem](https://medium.com/@danielgospodinow/a-wow-addons-distributed-log-problem-aeabb3ee44f3) on Medium
+
 ## Features
 
 - **Automatic kill tracking.** When a guildmate dies to enemy players, the kill is recorded the moment it happens.
@@ -42,6 +44,8 @@ The addon is for the **WoW: Forever** client (interface `16001`). Its folder mus
 | Windows | `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns` |
 
 ### Option 1: download a release (players)
+
+The easiest way is the [CurseForge page](https://www.curseforge.com/wow/addons/guild-vendetta-forever): install it with the CurseForge app, which also keeps it updated. To install by hand:
 
 1. Open the [latest release](https://github.com/danielgospodinow/guild-vendetta/releases/latest) and download `GuildVendetta-<version>.zip`.
 2. Unzip it into your AddOns folder. The zip holds just the `GuildVendetta` folder, so you end up with `AddOns/GuildVendetta/GuildVendetta.toc`.
@@ -96,6 +100,8 @@ The footer shows when the list last synced and from whom. **Settings** (also und
 | `/gv status` | Show the guild, entry counts, and whether the last death recap was readable |
 
 ## How it works
+
+For a longer walkthrough of the design, see [A WoW Addon's Distributed Log Problem](https://medium.com/@danielgospodinow/a-wow-addons-distributed-log-problem-aeabb3ee44f3) on Medium.
 
 ### No server: the guild is the database
 
