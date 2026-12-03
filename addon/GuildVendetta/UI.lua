@@ -157,6 +157,21 @@ local function vendettaText(v)
   return string.format("|cff50ff50taken down by %s in %s, %s ago|r", table.concat(v.by, ", "), v.zone, ago(v.t))
 end
 
+-- Vendetta events don't carry the guildie's class, so look it up: the guild roster first,
+-- then the class saved on kills where they were the victim (covers ex-members).
+function ns.GuildieClasses()
+  local classes = {}
+  for _, row in ipairs(ns.view.rows) do
+    for _, k in ipairs(row.kills) do classes[k.vic] = k.vclass end
+  end
+  for i = 1, GetNumGuildMembers and GetNumGuildMembers() or 0 do
+    local name, _, _, _, _, _, _, _, _, _, class = GetGuildRosterInfo(i)
+    name = ns.Name(name)
+    if name and class then classes[name] = class end
+  end
+  return classes
+end
+
 local function victims(row)
   local names = {}
   for i, k in ipairs(row.victims) do names[i] = ns.Colored(k.vic, k.vclass) end
@@ -190,7 +205,7 @@ local function initRow(button, item)
   else
     local r = item.rev
     v[1]:SetText(r.rank)
-    v[2]:SetText(r.name)
+    v[2]:SetText(ns.Colored(r.name, item.class))
     v[3]:SetText(r.count)
     v[4]:SetText(ns.Colored(r.lastEnemy, r.lastClass))
     v[5]:SetText(ago(r.last))
@@ -228,8 +243,9 @@ function ns.RefreshWindow()
     local n = #ns.view.rows
     count:SetText(n .. (n == 1 and " enemy" or " enemies"))
   else
+    local classes = ns.GuildieClasses()
     for _, r in ipairs(ns.view.revengers) do
-      if matches(r.name, filter) then items[#items + 1] = { rev = r } end
+      if matches(r.name, filter) then items[#items + 1] = { rev = r, class = classes[r.name] } end
     end
     local n = #ns.view.revengers
     count:SetText(n .. (n == 1 and " revenger" or " revengers"))
@@ -250,9 +266,12 @@ end
 search:HookScript("OnTextChanged", ns.RefreshWindow)
 frame:SetScript("OnShow", function()
   frame:Raise()
+  if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() end -- fresh classes for Revengers
   ns.RefreshWindow()
 end)
 table.insert(ns.listeners, ns.RefreshWindow)
+frame:RegisterEvent("GUILD_ROSTER_UPDATE")
+frame:SetScript("OnEvent", ns.RefreshWindow)
 
 function ns.ToggleWindow() frame:SetShown(not frame:IsShown()) end
 
