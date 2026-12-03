@@ -322,4 +322,16 @@ for _, case in ipairs({ { 5, 0 }, { 15, 0 }, { 10, 5 } }) do
   end
 end
 
+-- Revengers are class-colored: roster class wins, else the class saved on their kills (Thrall died above)
+A.env.GetNumGuildMembers = function() return 2 end
+A.env.GetGuildRosterInfo = function(i)
+  if i == 1 then return "Jaina-Proudmoore", "", 0, 60, "Mage", "", "", "", true, 0, "MAGE" end
+  return "Thrall-Durotan", "", 0, 52, "Warrior", "", "", "", false, 0, "WARRIOR"
+end
+local classes = A.ns.GuildieClasses()
+assert(classes["Jaina Proudmoore"] == "MAGE" and classes["Thrall Durotan"] == "WARRIOR", "roster classes")
+A.env.GetNumGuildMembers = function() return 0 end
+assert(A.ns.GuildieClasses()["Thrall Durotan"] == "WARRIOR", "class from kills")
+A.fire("GUILD_ROSTER_UPDATE")
+
 print("smoke: ok")
