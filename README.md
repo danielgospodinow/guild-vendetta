@@ -10,8 +10,10 @@ A **World of Warcraft: Forever** addon that keeps a guild-shared **vendetta list
 - **Every contributor counts.** Every enemy player in the victim's **death recap** (Blizzard's "what killed you" summary) is listed, and the killing blow is marked. The design wanted everyone from the last 60 seconds, but WoW: Forever blocks the combat log for addons, so the recap is the only source (see [Known limitations](#known-limitations)).
 - **Score.** Each enemy has a score: **their kills on us vs. our kills on them** (`3-1`). The list is sorted by their kills, so the worst offender is #1.
 - **Vendettas.** When guildies take down a listed enemy, every guildie who helped gets credit. This is a *successful vendetta*.
-- **Guild chat announcements.** Every guildie death (*"Todor Zhivkoff was killed by Yasashii Hinghtclaw in Alterac Mountains. Killer registered."*) and every successful vendetta (*"Thrall Durotan took down Yasashii Hinghtclaw. Successful vendetta! (3-1)"*) is posted in visible guild chat. It can be turned off in settings.
+- **Your kills count too.** Every honorable kill a guildie gets in world PvP is recorded and shared, listed enemy or not.
+- **Guild chat announcements.** Short messages in visible guild chat: guildie deaths (*"Todor Zhivkoff was killed by Yasashii Hinghtclaw"*), our kills (*"Thrall Durotan killed Gankston Doe"*) and successful vendettas (*"Thrall Durotan vendetta killed Yasashii Hinghtclaw"*). A group kill is one message naming everyone credited. Announcements can be turned off in settings.
 - **Revengers leaderboard.** A second tab ranks guildies by how many vendettas they've struck.
+- **Honor ranking.** A third tab ranks guildies by world PvP over the last 14 days: honorable kills, revenges (vendettas) and deaths to enemy players.
 - **14-day memory.** Kills older than 14 days drop off the list. An enemy with no kills in the last 14 days disappears. The revengers leaderboard keeps every vendetta forever.
 - **Proximity alerts.** You get a red screen flash, a raid-warning message and a sound when a listed enemy is seen nearby. Each part can be turned off. The same enemy alerts at most once every 5 minutes by default.
 - **Shared across the guild, live.** Every guildmate running the addon sees the same list, and updates arrive within about a second.
@@ -78,7 +80,7 @@ At character select, open **AddOns** and make sure *Guild Vendetta* is ticked. I
 
 ## Using the addon
 
-Open the window with `/gv` or the minimap button. It has two tabs:
+Open the window with `/gv` or the minimap button. It has three tabs:
 
 - **Vendetta list:** every enemy on the list, ranked by how many guildmates they've killed. Each row shows the enemy's score (their kills on us vs. our kills on them, for example `3-1`), their last known level, every guildmate they've killed, and where and when they last struck. Click a row to see that enemy's full history: each kill with its place, coordinates and attackers, and each time a guildmate took them down. The `[x]` on a row removes that enemy for the whole guild, after a confirmation.
 
@@ -87,6 +89,8 @@ Open the window with `/gv` or the minimap button. It has two tabs:
 - **Revengers:** guildmates ranked by how many listed enemies they've helped take down.
 
   <img src="docs/screenshots/revengers.webp" width="700" alt="The Revengers tab: guildmates ranked by successful vendettas">
+
+- **Honor ranking:** guildmates ranked by world PvP over the last 14 days. Each row shows their honorable kills, revenges (vendetta credits) and deaths to enemy players, plus the last enemy they killed and when.
 
 The footer shows when the list last synced and from whom. **Settings** (also under *Options → AddOns*) turns the screen flash, warning message, sound and guild chat announcements on or off, and sets how often the same enemy can trigger an alert.
 
@@ -97,7 +101,7 @@ The footer shows when the list last synced and from whom. **Settings** (also und
 | `/gv` or `/vendetta` | Open or close the window |
 | `/gv test` | Preview the alert (flash, message, sound) |
 | `/gv sync` | Ask online guildmates for anything you're missing |
-| `/gv status` | Show the guild, entry counts, and whether the last death recap was readable |
+| `/gv status` | Show the guild, entry counts, whether the last death recap was readable, and how many honorable-kill messages were read this session |
 
 ## How it works
 
@@ -131,7 +135,7 @@ flowchart LR
 WoW gives addons their own message channel, `C_ChatInfo.SendAddonMessage(prefix, text, "GUILD")`. These messages:
 
 - are delivered to **every guildmate who is online** at that moment,
-- are **never shown in chat**, and only addons listening on the same prefix (`GVND`) receive them,
+- are **never shown in chat**, and only addons listening on the same prefix (`GVND2`) receive them,
 - are **not stored by the game**. Anyone offline simply doesn't get them, so each addon keeps its own copy of the list.
 
 Deadly Boss Mods, RCLootCouncil and other big addons sync data the same way.
@@ -140,21 +144,23 @@ Messages are limited to 255 bytes and are throttled by the client, so large tran
 
 ### The list is an event log
 
-Like a Kafka topic, the list is an append-only log of events. The difference is that the log is copied onto every guildmate's PC instead of living on a central broker. There are three event types:
+Like a Kafka topic, the list is an append-only log of events. The difference is that the log is copied onto every guildmate's PC instead of living on a central broker. There are four event types:
 
 | Event | Meaning |
 |---|---|
 | `KILL` | One guildmate death: victim, all enemy contributors (killing blow marked), levels, zone, coordinates, time |
 | `REMOVE` | "Hide this enemy's kills (and vendettas) up to time T", with who removed them |
 | `VENDETTA` | "Guildie X helped take down listed enemy Y", with time and zone. One per guildie who helped |
+| `PVP KILL` | "Guildie X got an honorable kill on enemy Y", listed or not, with time and zone. One per guildie credited |
 
 The list you see is **computed** from the log:
 
 - An enemy shows up if they have at least one `KILL` from the last 14 days that is newer than their latest `REMOVE`.
 - **Their score** counts those kills. **Our score** counts our kills on them since the latest `REMOVE`. Credits from several guildies within 60 seconds count as one kill.
 - **Revengers** counts every `VENDETTA` credit per guildie, all-time.
+- **Honor ranking** counts, per guildie over the last 14 days, their `PVP KILL`s (kills), `VENDETTA` credits (revenge) and `KILL`s where they were the victim (deaths).
 
-Kills and removals older than 14 days are deleted. Vendettas are kept forever. Events never change once written, and merging two copies is just a union, so receiving the same event twice is harmless.
+Kills, removals and PvP kills older than 14 days are deleted. Vendettas are kept forever. Events never change once written, and merging two copies is just a union, so receiving the same event twice is harmless.
 
 ### Live updates: the death hook
 
@@ -173,14 +179,16 @@ sequenceDiagram
     Note over O: Gankston now on everyone's list
 ```
 
-### Vendettas: taking them down
+### Our kills and vendettas
 
-The game won't let addons read the combat log, so the addon can't see who damaged an enemy. It credits a guildie for a kill in two ways:
+The game won't let addons read the combat log, so the addon can't see who damaged an enemy. It relies on the **honorable-kill message**: when an enemy player dies, the game tells everyone who earned an honorable kill (*"X dies (Honorable Kill: Rank). You gain N Honor."*). In world PvP, every guildie who gets that message:
 
-1. **The honorable-kill message.** When an enemy player dies, the game tells everyone who contributed (*"X dies, honorable kill…"*). Every guildie who gets that message for a listed enemy is credited.
-2. **Fallback:** the guildie had the enemy targeted in combat within the last 60 seconds and then saw them dead.
+- appends a `PVP KILL` event and broadcasts it, for any enemy. The message only carries a name, so the addon fills in the enemy's character ID and class from players it recently saw as a target, mouseover or nameplate;
+- also appends a `VENDETTA` event if the enemy is on the list at that moment.
 
-Each credited guildie's addon appends a `VENDETTA` event and broadcasts it. The first one also announces it in guild chat. A vendetta only counts for an enemy who is on the list at that moment.
+A vendetta has a **fallback** too: the guildie had the listed enemy targeted in combat within the last 60 seconds and then saw them dead.
+
+**One announcement per kill.** A second or two after a kill, each credited guildie's addon checks who was credited first (by time, then by name, so every addon agrees). Only that guildie posts, naming everyone credited: *"Thrall Durotan, Jaina Proudmoore vendetta killed Gankston Doe"* if it was a vendetta, otherwise *"... killed ..."*.
 
 ### Removal (the X button)
 
@@ -255,7 +263,7 @@ With a 300-event log, a player who missed 2 events costs the simple protocol hun
 
 ### Message framing
 
-Every message is a hidden addon message: prefix `GVND`, channel `GUILD`, at most 255 bytes. It starts with a 5-character header, then the payload:
+Every message is a hidden addon message: prefix `GVND2`, channel `GUILD`, at most 255 bytes. (0.3.x used `GVND`. The prefix changed with `PVP KILL` events, which 0.3.x would drop and then be offered again on every heartbeat, so old and new versions don't sync with each other.) It starts with a 5-character header, then the payload:
 
 | Position | Meaning |
 |---|---|
@@ -285,6 +293,7 @@ Fields are separated by `~`. Text fields have `~ ^ , |` and newlines stripped be
 | `KILL` | `K~time~victim~victimLevel~victimClass~zone~subzone~mapID~x~y~enemies`. Enemies are joined by `^`, each `name,class,race,level,killingBlow(1/0),characterID` | `K:<victim>:<time>` |
 | `REMOVE` | `R~time~enemyKey~removedBy` | `R:<enemyKey>:<time>` |
 | `VENDETTA` | `V~time~enemyKey~enemyName~enemyClass~creditedGuildie~zone` | `V:<enemyKey>:<creditedGuildie>:<time>` |
+| `PVP KILL` | `P~time~enemyKey~enemyName~enemyClass~creditedGuildie~zone` | `P:<enemyKey>:<creditedGuildie>:<time>` |
 
 `time` is server time in seconds. `enemyKey` is the enemy's character ID (GUID), or their name when the ID is unknown.
 
@@ -351,7 +360,9 @@ Each addon sends at most one message part every 0.4 s, and live events jump the 
 ## Known limitations
 
 - **No combat log on WoW: Forever.** Forever blocks the combat log for addons, and trying to use it triggers *"blocked from an action only available to the Blizzard UI"*. Kills come from the **death recap** instead. The recap only covers the last few hits before death, so an enemy who hit you earlier in the fight may be missing.
-- **Vendetta credit is approximate.** Without the combat log, "everyone who damaged them" comes from the honorable-kill message or the targeting fallback (see [Vendettas](#vendettas-taking-them-down)). Which of the two Forever supports still needs checking in-game.
+- **Kill credit is approximate.** Without the combat log, "everyone who damaged them" comes from the honorable-kill message or, for vendettas, the targeting fallback (see [Our kills and vendettas](#our-kills-and-vendettas)). Kills without honor, such as on players far below your level, aren't counted. `/gv status` shows how many honorable-kill messages the addon has read this session.
+- **An enemy you never saw may be split.** The honorable-kill message only names the enemy. If one guildie had them on screen and another didn't, their credits are filed under the character ID and the name respectively, so a group kill may be announced twice.
+- **0.4 doesn't sync with 0.3.x.** Guildmates need the same version to share the list (see [Message framing](#message-framing)).
 - **Enemies are matched by character ID**, not by name. Names are shown in full everywhere, because Forever characters have two-part names (for example *Todor Zhivkoff*).
 - **Only the victim's client can record the kill**, because only it has the death recap. Guildmates without the addon won't contribute kills.
 - **Pet kills aren't credited to the owner**, because the recap doesn't say who owns a pet.

@@ -1,11 +1,12 @@
 -- Kill capture: on death, read the death recap (WoW: Forever blocks the combat log for addons)
 -- and record a KILL with every enemy player in it.
+-- PvP kill capture: every honorable kill in world PvP is a PVP KILL credit for us.
 -- Vendetta capture: when a listed enemy we fought dies, record a VENDETTA credit for us.
--- Both are announced in guild chat.
+-- All of them are announced in guild chat, one message per kill.
 local _, ns = ...
 
 ns.levels = {} -- guid -> last seen level (filled by Alerts from target/mouseover/nameplates)
-ns.health = { recap = "no death yet", secret = 0 }
+ns.health = { recap = "no death yet", secret = 0, honor = 0 }
 
 -- WoW: Forever can mark data as "secret"; secret values can't be compared or stored.
 function ns.Secret(v) return issecretvalue ~= nil and issecretvalue(v) end
@@ -115,31 +116,51 @@ local function onDeath()
   if ns.AddEvent(e) then
     ns.Broadcast(e)
     ns.Print("your death to %s was added to the vendetta list.", table.concat(names, ", "))
-    ns.Announce("%s was killed by %s in %s. Killer registered.", e.vic, table.concat(names, ", "), e.zone)
+    ns.Announce("%s was killed by %s", e.vic, table.concat(names, ", "))
   end
 end
 
--- Vendettas ---------------------------------------------------------------------
+-- Our kills and vendettas -----------------------------------------------------------
 -- Without the combat log, "a guildie helped kill a listed enemy" is detected two ways:
 --   1. the honorable-kill message, which the game sends to everyone who contributed to the kill;
 --   2. fallback: we had the enemy targeted while in combat in the last 60s, then saw them dead.
 -- ponytail: two signals until the live client shows which one Forever supports; drop the other then
 
 local engaged = {}  -- enemy guid -> GetTime() we last had them targeted in combat
-local credited = {} -- enemy key -> GetTime() of our last credit, so one kill credits once
+local credited = {} -- "V"/"P" .. enemy key -> GetTime() of our last credit, so one kill credits once
+local announced = {} -- enemy key -> GetTime() we scheduled the announcement of their death
 
 function ns.Announce(fmt, ...)
   if not ns.settings.announce then return end
-  pcall(C_ChatInfo.SendChatMessage or SendChatMessage, "[Vendetta] " .. string.format(fmt, ...), "GUILD")
+  pcall(C_ChatInfo.SendChatMessage or SendChatMessage, string.format(fmt, ...), "GUILD")
 end
 
-function ns.Score(row) return row.count .. "-" .. row.ours end
+local function once(key)
+  local now = GetTime()
+  if credited[key] and now - credited[key] < ns.CLUSTER then return false end
+  credited[key] = now
+  return true
+end
+
+-- One message per kill: a vendetta if the enemy was listed, else a plain kill. Of all the guildies
+-- credited, the first credit speaks and the rest stay quiet (credits arrive within a second or two).
+local function announce(key, name)
+  local now = GetTime()
+  if announced[key] and now - announced[key] < ns.CLUSTER then return end
+  announced[key] = now
+  C_Timer.After(1 + math.random() * 2, function()
+    local me, r = ns.Name(UnitName("player")), ns.view.byKey[key]
+    local v = r and r.vendettas[1]
+    local vendetta = v and GetServerTime() - v.t <= ns.CLUSTER
+    local by = vendetta and v.by or ns.Killers(ns.events, key, GetServerTime())
+    if by[1] == me then
+      ns.Announce(vendetta and "%s vendetta killed %s" or "%s killed %s", table.concat(by, ", "), r and r.name or name)
+    end
+  end)
+end
 
 local function credit(row)
-  if IsInInstance() or not ns.guildKey then return end
-  local now = GetTime()
-  if credited[row.key] and now - credited[row.key] < ns.CLUSTER then return end
-  credited[row.key] = now
+  if IsInInstance() or not ns.guildKey or not once("V" .. row.key) then return end
   local me = ns.Name(UnitName("player"))
   local e = { k = "V", t = GetServerTime(), en = row.key, n = row.name, c = row.class or "", by = me,
     zone = GetRealZoneText() or "" }
@@ -147,14 +168,31 @@ local function credit(row)
   if not ns.AddEvent(e) then return end
   ns.Broadcast(e)
   ns.Print("vendetta! you helped take down %s.", row.name)
-  -- One announcement per kill: the guildie whose credit came first speaks, the rest stay quiet.
-  C_Timer.After(1 + math.random() * 2, function()
-    local r = ns.view.byKey[row.key]
-    local kill = r and r.vendettas[1]
-    if kill and kill.by[1] == me then
-      ns.Announce("%s took down %s. Successful vendetta! (%s)", table.concat(kill.by, ", "), r.name, ns.Score(r))
-    end
-  end)
+  announce(row.key, row.name)
+end
+
+-- Enemy players we've seen (target, mouseover, nameplates), so an honorable kill message, which
+-- carries only a name, can be tied to a GUID and class. Keyed by full name and by first name.
+local seenPlayers = {}
+function ns.Remember(name, guid, class)
+  if not name then return end
+  local p = { g = guid, n = name, c = class }
+  seenPlayers[name] = p
+  seenPlayers[name:match("^(%S+)")] = p -- ponytail: last seen wins on a shared first name
+end
+
+local function pvpKill(name, row)
+  if IsInInstance() or not ns.guildKey then return end
+  local p = seenPlayers[name] or {}
+  local key = row and row.key or (p.g and not ns.Secret(p.g) and p.g) or p.n or name
+  if not once("P" .. key) then return end
+  local me = ns.Name(UnitName("player"))
+  local e = { k = "P", t = GetServerTime(), en = key, n = row and row.name or p.n or name,
+    c = row and row.class or p.c or "", by = me, zone = GetRealZoneText() or "" }
+  e.id = ns.PvpKillId(e.en, me, e.t)
+  if not ns.AddEvent(e) then return end
+  ns.Broadcast(e)
+  announce(key, e.n)
 end
 
 -- "%s dies, honorable kill Rank: %s (...)" -> Lua pattern capturing the first %s
@@ -189,7 +227,9 @@ local function onHonor(msg)
   for _, p in ipairs(honorPatterns) do
     local name = msg:match(p)
     if name then
+      ns.health.honor = ns.health.honor + 1
       local row = findRow(name)
+      pvpKill(ns.Name(name), row)
       if row then credit(row) end
       return
     end

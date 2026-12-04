@@ -64,7 +64,8 @@ local function client(first, second)
     SendAddonMessage = function(p, msg, ch) wire[#wire + 1] = { p, msg, ch, first .. "-" .. second }; return 0 end,
     SendChatMessage = function(msg, ch) chat[#chat + 1] = ch .. ": " .. msg end,
   }
-  env.COMBATLOG_HONORGAIN = "%s dies, honorable kill Rank: %s (Estimated Honor Points: %d)"
+  env.COMBATLOG_HONORGAIN = "%s dies (Honorable Kill: %s). You gain %d Honor." -- WoW: Forever's text
+  env.UnitCanAttack = function() return true end
   env.UnitIsDead = function() return false end
   env.UnitAffectingCombat = function() return false end
   env.UnitExists = function() return false end
@@ -174,17 +175,23 @@ A.runTimers()
 assert(A.ns.events[big.id] and #A.ns.events[big.id].en == 20, "chunked kill not reassembled")
 
 -- the victim announced the death in visible guild chat
-assert(chat[1] == "GUILD: [Vendetta] Thrall Durotan was killed by Stabbz Roe, Gankston Doe in Stranglethorn Vale. Killer registered.", chat[1])
+assert(chat[1] == "GUILD: Thrall Durotan was killed by Stabbz Roe, Gankston Doe", chat[1])
 
 -- vendetta via honorable-kill message (first name only) on B; A learns of it and the score becomes 1-1
-B.fire("CHAT_MSG_COMBAT_HONOR_GAIN", "Stabbz dies, honorable kill Rank: Private (Estimated Honor Points: 12)")
-B.runTimers(); B.env.__tick()
+B.fire("CHAT_MSG_COMBAT_HONOR_GAIN", "Stabbz dies (Honorable Kill: Private). You gain 12 Honor.")
+B.runTimers(); B.env.__tick(); B.env.__tick() -- one message per tick: the VENDETTA, then the PVP KILL
 for _, m in ipairs(wire) do A.fire("CHAT_MSG_ADDON", m[1], m[2], m[3], m[4]) end
 wire = {}
 A.runTimers(); B.runTimers(); B.runTimers()
 local st = A.ns.view.byKey["Player-2-S"]
 assert(st.count == 1 and st.ours == 1, "score " .. st.count .. "-" .. st.ours)
-assert(chat[#chat] == "GUILD: [Vendetta] Jaina Proudmoore took down Stabbz Roe. Successful vendetta! (1-1)", chat[#chat])
+assert(chat[#chat] == "GUILD: Jaina Proudmoore vendetta killed Stabbz Roe", chat[#chat])
+-- the same honorable kill is also a PVP KILL credit, keyed by the listed enemy's GUID
+local vendettaKill
+for _, e in pairs(A.ns.events) do
+  if e.k == "P" and e.en == "Player-2-S" and e.by == "Jaina Proudmoore" then vendettaKill = e end
+end
+assert(vendettaKill and vendettaKill.n == "Stabbz Roe", "P event for the vendetta kill")
 
 -- fallback on A: Stabbz targeted in combat, then seen dead -> A is credited for the same kill (still 1-1)
 A.env.UnitExists = function() return true end
@@ -198,6 +205,55 @@ A.fire("UNIT_HEALTH", "target")
 A.runTimers(); A.runTimers()
 st = A.ns.view.byKey["Player-2-S"]
 assert(st.ours == 1 and #st.vendettas[1].by == 2, "fallback credit: ours=" .. st.ours)
+
+-- honorable kill on an enemy who isn't listed: B saw them as a nameplate, so the kill gets GUID and class
+local function deliver(from, to)
+  for _ = 1, 3 do from.env.__tick() end
+  for _, m in ipairs(wire) do to.fire("CHAT_MSG_ADDON", m[1], m[2], m[3], m[4]) end
+  wire = {}
+end
+local function settle() -- only timers that are due: announcements (1-3s) and view rebuilds, not heartbeats
+  for _ = 1, 2 do
+    now = now + 4
+    A.runTimers(true); B.runTimers(true)
+  end
+end
+local function pvpKill(c, enemy, by)
+  for _, e in pairs(c.ns.events) do
+    if e.k == "P" and e.en == enemy and e.by == by then return e end
+  end
+end
+B.env.UnitExists = function() return true end
+B.env.UnitIsPlayer = function() return true end
+B.env.UnitGUID = function(u) if u == "player" then return "Player-1-Jaina" end return "Player-3-O" end
+B.env.UnitName = function(u) if u == "player" then return "Jaina", "Proudmoore" end return "Orgrim", "Doomhammer" end
+B.env.UnitClass = function(u) if u == "player" then return "Mage", "MAGE" end return "Warlock", "WARLOCK" end
+B.env.UnitLevel = function() return 40 end
+B.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+local before = #chat
+B.fire("CHAT_MSG_COMBAT_HONOR_GAIN", "Orgrim dies (Honorable Kill: Private). You gain 9 Honor.")
+deliver(B, A)
+settle()
+local pk = pvpKill(A, "Player-3-O", "Jaina Proudmoore")
+assert(pk and pk.n == "Orgrim Doomhammer" and pk.c == "WARLOCK", "P event synced with GUID and class")
+assert(#chat == before + 1 and chat[#chat] == "GUILD: Jaina Proudmoore killed Orgrim Doomhammer", chat[#chat])
+assert(not A.ns.view.byKey["Player-3-O"], "a kill of ours doesn't list the enemy")
+
+-- a group kill: both get the honorable kill; one message names both, and nobody posts twice
+before = #chat
+A.fire("CHAT_MSG_COMBAT_HONOR_GAIN", "Rexxar dies (Honorable Kill: Private). You gain 9 Honor.")
+B.fire("CHAT_MSG_COMBAT_HONOR_GAIN", "Rexxar dies (Honorable Kill: Private). You gain 9 Honor.")
+deliver(A, B); deliver(B, A)
+settle()
+assert(#chat == before + 1 and chat[#chat] == "GUILD: Jaina Proudmoore, Thrall Durotan killed Rexxar", chat[#chat])
+
+-- ranking: kills / revenge / deaths over the last 14 days
+local rank = {}
+for _, r in ipairs(A.ns.view.ranking) do rank[r.name] = r end
+local j, t = rank["Jaina Proudmoore"], rank["Thrall Durotan"]
+assert(j.kills == 3 and j.revenge == 1 and j.deaths == 0, "Jaina " .. j.kills .. "/" .. j.revenge .. "/" .. j.deaths)
+assert(t.kills == 1 and t.revenge == 1 and t.deaths >= 1, "Thrall " .. t.kills .. "/" .. t.revenge .. "/" .. t.deaths)
+assert(A.ns.view.ranking[1].name == "Jaina Proudmoore" and j.lastEnemy, "ranked by kills")
 assert(A.ns.view.revengers[1] and #A.ns.view.revengers == 2)
 A.env.UnitIsDead = function() return false end
 A.env.UnitExists = function() return false end
@@ -208,7 +264,7 @@ local C = client("Rexxar", "Misha")
 C.fire("ADDON_LOADED", "GuildVendetta"); C.fire("PLAYER_LOGIN"); C.runTimers()
 C.env.__tick() -- sends its login heartbeat
 local function pump()
-  for _ = 1, 50 do
+  for _ = 1, 80 do -- long enough for the catch-up to finish, so nothing leaks into the next check
     local msgs = wire; wire = {}
     for _, m in ipairs(msgs) do
       for _, c in ipairs({ A, B, C }) do
@@ -223,7 +279,7 @@ pump()
 local cn = 0
 for _ in pairs(C.ns.events) do cn = cn + 1 end
 C.runTimers()
-assert(cn == 5, "C has " .. cn .. " events")
+assert(cn == 9, "C has " .. cn .. " events") -- 5 kills/vendettas + 4 PVP KILLs
 assert(#C.ns.view.rows == 21)
 
 -- heartbeat: B silently lost an event (e.g. a live message missed during a loading screen).

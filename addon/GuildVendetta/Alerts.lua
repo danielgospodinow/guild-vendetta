@@ -66,6 +66,10 @@ local function onUnit(unit)
   local guid, level = UnitGUID(unit), UnitLevel(unit)
   if ns.Secret(isPlayer) or ns.Secret(name) or ns.Secret(second) or not isPlayer then return end
   if not ns.Secret(guid) and not ns.Secret(level) and level > 0 then ns.levels[guid] = level end
+  local hostile, class = UnitCanAttack("player", unit), select(2, UnitClass(unit))
+  if hostile and not ns.Secret(hostile) and not ns.Secret(guid) and not ns.Secret(class) then
+    ns.Remember(ns.Name(name, second), guid, class)
+  end
   ns.Seen(ns.Name(name, second), guid)
 end
 

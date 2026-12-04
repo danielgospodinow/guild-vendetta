@@ -21,7 +21,7 @@
 -- Framing: kind(1) msgid(2) seq(1) total(1) chunk(<=245), base36 counters.
 local _, ns = ...
 
-local PREFIX = "GVND"
+local PREFIX = "GVND2" -- 2: PVP KILL events; 0.3.x clients would drop them and resync them forever
 local CHUNK = 245
 local TICK = 0.4      -- seconds between sends; the client throttles bursts anyway
 local B36 = "0123456789abcdefghijklmnopqrstuvwxyz"

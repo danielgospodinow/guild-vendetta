@@ -7,8 +7,11 @@ local LAYOUTS = { -- per tab: header, x, width, justify
     { "Victims", 292, 150, "LEFT" }, { "Where", 446, 100, "LEFT" }, { "When", 548, 44, "RIGHT" } },
   { { "#", 6, 24, "RIGHT" }, { "Guildie", 38, 200, "LEFT" }, { "Vendettas", 242, 70, "CENTER" },
     { "Last taken down", 316, 220, "LEFT" }, { "When", 548, 44, "RIGHT" } },
+  { { "#", 6, 24, "RIGHT" }, { "Guildie", 38, 170, "LEFT" }, { "Kills", 212, 46, "CENTER" },
+    { "Revenge", 262, 60, "CENTER" }, { "Deaths", 326, 50, "CENTER" }, { "Last kill", 384, 160, "LEFT" },
+    { "When", 548, 44, "RIGHT" } },
 }
-local TABS = { "Vendetta list", "Revengers" }
+local TABS = { "Vendetta list", "Revengers", "Honor ranking" }
 local MAXCOLS = 7
 local expanded = {}
 
@@ -157,7 +160,7 @@ local function vendettaText(v)
   return string.format("|cff50ff50taken down by %s in %s, %s ago|r", table.concat(v.by, ", "), v.zone, ago(v.t))
 end
 
--- Vendetta events don't carry the guildie's class, so look it up: the guild roster first,
+-- Vendetta and kill events don't carry the guildie's class, so look it up: the guild roster first,
 -- then the class saved on kills where they were the victim (covers ex-members).
 function ns.GuildieClasses()
   local classes = {}
@@ -202,6 +205,15 @@ local function initRow(button, item)
     v[5]:SetText(victims(row))
     v[6]:SetText(row.lastVictim.zone)
     v[7]:SetText(ago(row.last))
+  elseif item.rank then
+    local r = item.rank
+    v[1]:SetText(r.rank)
+    v[2]:SetText(ns.Colored(r.name, item.class))
+    v[3]:SetText("|cff50ff50" .. r.kills .. "|r")
+    v[4]:SetText(r.revenge)
+    v[5]:SetText("|cffff5050" .. r.deaths .. "|r")
+    v[6]:SetText(r.lastEnemy and ns.Colored(r.lastEnemy, r.lastClass) or "")
+    v[7]:SetText(r.lastEnemy and ago(r.last) or "")
   else
     local r = item.rev
     v[1]:SetText(r.rank)
@@ -242,13 +254,19 @@ function ns.RefreshWindow()
     end
     local n = #ns.view.rows
     count:SetText(n .. (n == 1 and " enemy" or " enemies"))
-  else
+  elseif frame.selectedTab == 2 then
     local classes = ns.GuildieClasses()
     for _, r in ipairs(ns.view.revengers) do
       if matches(r.name, filter) then items[#items + 1] = { rev = r, class = classes[r.name] } end
     end
     local n = #ns.view.revengers
     count:SetText(n .. (n == 1 and " revenger" or " revengers"))
+  else
+    local classes = ns.GuildieClasses()
+    for _, r in ipairs(ns.view.ranking) do
+      if matches(r.name, filter) then items[#items + 1] = { rank = r, class = classes[r.name] } end
+    end
+    count:SetText("World PvP, last 14 days")
   end
   scroll:SetDataProvider(CreateDataProvider(items), ScrollBoxConstants.RetainScrollPosition)
 
@@ -266,7 +284,7 @@ end
 search:HookScript("OnTextChanged", ns.RefreshWindow)
 frame:SetScript("OnShow", function()
   frame:Raise()
-  if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() end -- fresh classes for Revengers
+  if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() end -- fresh guildie classes
   ns.RefreshWindow()
 end)
 table.insert(ns.listeners, ns.RefreshWindow)
@@ -364,8 +382,8 @@ SlashCmdList.GUILDVENDETTA = function(arg)
   elseif arg == "status" then
     local n = 0
     for _ in pairs(ns.events) do n = n + 1 end
-    ns.Print("guild=%s events=%d enemies=%d deathRecap=%s secretValues=%d", tostring(ns.guildKey), n,
-      #ns.view.rows, ns.health.recap, ns.health.secret)
+    ns.Print("guild=%s events=%d enemies=%d deathRecap=%s secretValues=%d honorableKillMessages=%d",
+      tostring(ns.guildKey), n, #ns.view.rows, ns.health.recap, ns.health.secret, ns.health.honor)
   elseif arg == "" then
     ns.ToggleWindow()
   else

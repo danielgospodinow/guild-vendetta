@@ -101,6 +101,28 @@ do
   assert(not ns.Expired({ k = "V", t = 1 }, later) and not ns.Expired({ k = "K", t = later - 10 }, later))
 end
 
+-- PvP kills: encode/decode, ranking (kills / revenge / deaths over 14 days), who killed first
+do
+  local function pk(enemy, name, by, t) return { k = "P", t = t, en = enemy, n = name, c = "WARLOCK", by = by, zone = "Ashenvale", id = ns.PvpKillId(enemy, by, t) } end
+  local d = ns.Decode(ns.Encode(pk("Player-3-O", "Orgrim Doomhammer", "Jaina Proudmoore", 1763700600)))
+  assert(d.k == "P" and d.n == "Orgrim Doomhammer" and d.c == "WARLOCK" and d.id == "P:Player-3-O:Jaina Proudmoore:1763700600")
+  assert(ns.Decode("P~1763700600~~x~ROGUE~y~z") == nil and ns.Expired(pk("x", "x", "y", 1), NOW))
+  local L = {}
+  local G = { n = "Gankston Doe", g = "Player-2-G", c = "ROGUE", r = "Scourge", l = 60, kb = true }
+  add(L, kill("Jaina Proudmoore", 1763700000, { G }))
+  add(L, pk("Player-3-O", "Orgrim Doomhammer", "Jaina Proudmoore", 1763700100))
+  add(L, pk("Player-3-O", "Orgrim Doomhammer", "Thrall Durotan", 1763700100)) -- same second, group kill
+  add(L, pk("Player-2-G", "Gankston Doe", "Thrall Durotan", 1763700200))
+  add(L, vend("Player-2-G", "Gankston Doe", "Thrall Durotan", 1763700200))
+  add(L, pk("Player-4-R", "Rexxar Misha", "Thrall Durotan", 1763700300 - ns.EXPIRY)) -- too old to count
+  local rk = ns.BuildView(L, NOW).ranking
+  assert(#rk == 2 and rk[1].name == "Thrall Durotan" and rk[1].kills == 2 and rk[1].revenge == 1 and rk[1].deaths == 0)
+  assert(rk[2].name == "Jaina Proudmoore" and rk[2].kills == 1 and rk[2].deaths == 1 and rk[1].lastEnemy == "Gankston Doe")
+  local k = ns.Killers(L, "Player-3-O", 1763700110)
+  assert(#k == 2 and k[1] == "Jaina Proudmoore" and k[2] == "Thrall Durotan", "same second: by name")
+  assert(#ns.Killers(L, "Player-3-O", 1763700100 + ns.CLUSTER + 1) == 0, "older kills are a different kill")
+end
+
 -- Digests: identical logs match; a missing event shows up as a differing unit, from both sides
 local a, b = {}, {}
 for id, e in pairs(log) do a[id] = e; b[id] = e end
