@@ -121,10 +121,12 @@ local function onDeath()
 end
 
 -- Our kills and vendettas -----------------------------------------------------------
--- Without the combat log, "a guildie helped kill a listed enemy" is detected two ways:
---   1. the honorable-kill message, which the game sends to everyone who contributed to the kill;
---   2. fallback: we had the enemy targeted while in combat in the last 60s, then saw them dead.
--- ponytail: two signals until the live client shows which one Forever supports; drop the other then
+-- Without the combat log, "a guildie helped kill an enemy player" is detected two ways:
+--   1. we had them targeted while in combat in the last 60s, then saw them dead (target or nameplate);
+--   2. the honorable-kill message, which the game sends to everyone who contributed to the kill.
+-- Both record a PVP KILL, and a VENDETTA too if the enemy is listed; one kill is credited once.
+-- Signal 2 has never been seen on Forever, so signal 1 must work on its own (tests/scenarios_test.lua).
+-- ponytail: signal 1 can't tell honorable from dishonorable (gray-level) kills; add a level check if it matters
 
 local engaged = {}  -- enemy guid -> GetTime() we last had them targeted in combat
 local credited = {} -- "V"/"P" .. enemy key -> GetTime() of our last credit, so one kill credits once
@@ -181,14 +183,10 @@ function ns.Remember(name, guid, class)
   seenPlayers[name:match("^(%S+)")] = p -- ponytail: last seen wins on a shared first name
 end
 
-local function pvpKill(name, row)
-  if IsInInstance() or not ns.guildKey then return end
-  local p = seenPlayers[name] or {}
-  local key = row and row.key or (p.g and not ns.Secret(p.g) and p.g) or p.n or name
-  if not once("P" .. key) then return end
+local function pvpKill(key, name, class)
+  if IsInInstance() or not ns.guildKey or not once("P" .. key) then return end
   local me = ns.Name(UnitName("player"))
-  local e = { k = "P", t = GetServerTime(), en = key, n = row and row.name or p.n or name,
-    c = row and row.class or p.c or "", by = me, zone = GetRealZoneText() or "" }
+  local e = { k = "P", t = GetServerTime(), en = key, n = name, c = class or "", by = me, zone = GetRealZoneText() or "" }
   e.id = ns.PvpKillId(e.en, me, e.t)
   if not ns.AddEvent(e) then return end
   ns.Broadcast(e)
@@ -228,9 +226,13 @@ local function onHonor(msg)
     local name = msg:match(p)
     if name then
       ns.health.honor = ns.health.honor + 1
-      local row = findRow(name)
-      pvpKill(ns.Name(name), row)
-      if row then credit(row) end
+      local row, p = findRow(name), seenPlayers[ns.Name(name)] or {}
+      if row then
+        pvpKill(row.key, row.name, row.class)
+        credit(row)
+      else
+        pvpKill(p.g or p.n or name, p.n or name, p.c)
+      end
       return
     end
   end
@@ -238,14 +240,23 @@ end
 
 local function watch(unit)
   if not UnitExists(unit) then return end
-  local guid, dead = UnitGUID(unit), UnitIsDead(unit)
-  if ns.Secret(guid) or ns.Secret(dead) then return end
-  local row = ns.view.byKey[guid]
-  if not row then return end
+  local guid, dead, player = UnitGUID(unit), UnitIsDead(unit), UnitIsPlayer(unit)
+  if ns.Secret(guid) or ns.Secret(dead) or ns.Secret(player) or not player then return end
   if dead then
-    if engaged[guid] and GetTime() - engaged[guid] <= 60 then credit(row) end
+    if not engaged[guid] or GetTime() - engaged[guid] > 60 then return end
+    engaged[guid] = nil
+    local row = ns.view.byKey[guid]
+    if row then
+      pvpKill(guid, row.name, row.class)
+      return credit(row)
+    end
+    local first, second = UnitName(unit)
+    local class = select(2, UnitClass(unit))
+    if ns.Secret(first) or ns.Secret(second) or ns.Secret(class) then return end
+    pvpKill(guid, ns.Name(first, second) or "Unknown", class)
   elseif unit == "target" and UnitAffectingCombat("player") then
-    engaged[guid] = GetTime()
+    local hostile = UnitCanAttack("player", unit)
+    if not ns.Secret(hostile) and hostile then engaged[guid] = GetTime() end
   end
 end
 

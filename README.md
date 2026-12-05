@@ -10,7 +10,7 @@ A **World of Warcraft: Forever** addon that keeps a guild-shared **vendetta list
 - **Every contributor counts.** Every enemy player in the victim's **death recap** (Blizzard's "what killed you" summary) is listed, and the killing blow is marked. The design wanted everyone from the last 60 seconds, but WoW: Forever blocks the combat log for addons, so the recap is the only source (see [Known limitations](#known-limitations)).
 - **Score.** Each enemy has a score: **their kills on us vs. our kills on them** (`3-1`). The list is sorted by their kills, so the worst offender is #1.
 - **Vendettas.** When guildies take down a listed enemy, every guildie who helped gets credit. This is a *successful vendetta*.
-- **Your kills count too.** Every honorable kill a guildie gets in world PvP is recorded and shared, listed enemy or not.
+- **Your kills count too.** Every enemy player a guildie kills in world PvP is recorded and shared, listed enemy or not.
 - **Guild chat announcements.** Short messages in visible guild chat: guildie deaths (*"Todor Zhivkoff was killed by Yasashii Hinghtclaw"*), our kills (*"Thrall Durotan killed Gankston Doe"*) and successful vendettas (*"Thrall Durotan vendetta killed Yasashii Hinghtclaw"*). A group kill is one message naming everyone credited. Announcements can be turned off in settings.
 - **Revengers leaderboard.** A second tab ranks guildies by how many vendettas they've struck.
 - **Honor ranking.** A third tab ranks guildies by world PvP over the last 14 days: honorable kills, revenges (vendettas) and deaths to enemy players.
@@ -151,7 +151,7 @@ Like a Kafka topic, the list is an append-only log of events. The difference is 
 | `KILL` | One guildmate death: victim, all enemy contributors (killing blow marked), levels, zone, coordinates, time |
 | `REMOVE` | "Hide this enemy's kills (and vendettas) up to time T", with who removed them |
 | `VENDETTA` | "Guildie X helped take down listed enemy Y", with time and zone. One per guildie who helped |
-| `PVP KILL` | "Guildie X got an honorable kill on enemy Y", listed or not, with time and zone. One per guildie credited |
+| `PVP KILL` | "Guildie X killed enemy player Y", listed or not, with time and zone. One per guildie credited |
 
 The list you see is **computed** from the log:
 
@@ -181,12 +181,15 @@ sequenceDiagram
 
 ### Our kills and vendettas
 
-The game won't let addons read the combat log, so the addon can't see who damaged an enemy. It relies on the **honorable-kill message**: when an enemy player dies, the game tells everyone who earned an honorable kill (*"X dies (Honorable Kill: Rank). You gain N Honor."*). In world PvP, every guildie who gets that message:
+The game won't let addons read the combat log, so the addon can't see who damaged an enemy. In world PvP, a guildie is credited with a kill when either:
 
-- appends a `PVP KILL` event and broadcasts it, for any enemy. The message only carries a name, so the addon fills in the enemy's character ID and class from players it recently saw as a target, mouseover or nameplate;
+- **they fought them:** they had the enemy player targeted in combat within the last 60 seconds, then saw them dead (as their target or a nameplate);
+- **the game says so:** the honorable-kill message (*"X dies (Honorable Kill: Rank). You gain N Honor."*), sent to everyone who earned an honorable kill. It only carries a name, so the addon fills in the enemy's character ID and class from players it recently saw as a target, mouseover or nameplate. Forever hasn't been seen sending it to addons yet, so the first signal must work on its own.
+
+For each kill (once, even if both signals fire) the guildie:
+
+- appends a `PVP KILL` event and broadcasts it, for any enemy;
 - also appends a `VENDETTA` event if the enemy is on the list at that moment.
-
-A vendetta has a **fallback** too: the guildie had the listed enemy targeted in combat within the last 60 seconds and then saw them dead.
 
 **One announcement per kill.** A second or two after a kill, each credited guildie's addon checks who was credited first (by time, then by name, so every addon agrees). Only that guildie posts, naming everyone credited: *"Thrall Durotan, Jaina Proudmoore vendetta killed Gankston Doe"* if it was a vendetta, otherwise *"... killed ..."*.
 
@@ -363,7 +366,7 @@ Each addon sends at most one message part every 0.4 s, and live events jump the 
 ## Known limitations
 
 - **No combat log on WoW: Forever.** Forever blocks the combat log for addons, and trying to use it triggers *"blocked from an action only available to the Blizzard UI"*. Kills come from the **death recap** instead. The recap only covers the last few hits before death, so an enemy who hit you earlier in the fight may be missing.
-- **Kill credit is approximate.** Without the combat log, "everyone who damaged them" comes from the honorable-kill message or, for vendettas, the targeting fallback (see [Our kills and vendettas](#our-kills-and-vendettas)). Kills without honor, such as on players far below your level, aren't counted. `/gv status` shows how many honorable-kill messages the addon has read this session.
+- **Kill credit is approximate.** Without the combat log, "everyone who damaged them" comes from targeting in combat or the honorable-kill message (see [Our kills and vendettas](#our-kills-and-vendettas)). A guildie who helped without ever targeting the enemy isn't credited, and the targeting signal can't tell an honorable kill from one on a player far below your level. `/gv status` shows how many honorable-kill messages the addon has read this session.
 - **An enemy you never saw may be split.** The honorable-kill message only names the enemy. If one guildie had them on screen and another didn't, their credits are filed under the character ID and the name respectively, so a group kill may be announced twice.
 - **0.3.x guildmates don't see PvP kills.** They still share the vendetta list and Revengers with everyone, but kills and the Honor ranking need 0.4 or later.
 - **Enemies are matched by character ID**, not by name. Names are shown in full everywhere, because Forever characters have two-part names (for example *Todor Zhivkoff*).
@@ -411,13 +414,21 @@ luajit tests/core_test.lua
 luajit tests/smoke_test.lua
 ```
 
-`core_test` covers encoding, the ranked view, removal rules and sync digests. `smoke_test` loads the whole addon as three simulated guildmates with a stubbed WoW API and runs a death, live sync, a removal, login catch-up and an alert.
+```bash
+luajit tests/scenarios_test.lua
+```
+
+`core_test` covers encoding, the ranked view, removal rules and sync digests. `smoke_test` loads the whole addon as three simulated guildmates with a stubbed WoW API (`tests/harness.lua`) and runs a death, live sync, a removal, login catch-up and an alert, plus a guildmate on an older release.
+
+`scenarios_test` simulates fights the way the game reports them to addons: getting ganked, killing the ganker again and again, group kills, corpses you never fought, instances, secret values. Every scenario runs both with and without the honorable-kill message, and checks every guildmate's log, guild chat and Honor ranking. Pass a release tag to run them against that release instead (`luajit tests/scenarios_test.lua v0.4.0`).
+
+**Every feature and bugfix comes with a scenario** that fails before the change and passes after it. The rules are in [CLAUDE.md](CLAUDE.md) (for people and coding agents alike), and the PR template asks for the proof.
 
 ### Versions and releases
 
 The version lives in one place, the `VERSION` file (`MAJOR.MINOR.PATCH`). The addon's `.toc` says `## Version: dev`; release builds replace it with the real version.
 
-- **Pull requests:** CI runs both tests and checks `VERSION`. A PR that changes anything under `addon/` must raise `VERSION` above `main`'s. Docs-only PRs don't need to.
+- **Pull requests:** CI runs the tests and checks `VERSION`. A PR that changes anything under `addon/` must raise `VERSION` above `main`'s. Docs-only PRs don't need to.
 - **Releases:** every push to `main` runs the release workflow. If `VERSION` hasn't been released yet, it runs the tests, builds `GuildVendetta-<version>.zip` (only the addon folder) and publishes it as release `v<version>`, with notes generated from the merged PRs. If that version already exists, it does nothing.
 - **CurseForge:** after a release, the same workflow uploads that zip to CurseForge, marked for the WoW: Forever version in the TOC. It needs, in the repo's Actions settings:
   - the secret `CURSE_FORGE_API_KEY`: an [author API token](https://authors.curseforge.com/account/api-tokens);
