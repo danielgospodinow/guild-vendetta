@@ -21,6 +21,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags: the smoke test runs an old release against this one
       - name: Skip if this VERSION is already released
         id: version
         env:

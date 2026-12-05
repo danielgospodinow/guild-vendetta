@@ -1,4 +1,4 @@
--- Event log (KILL / REMOVE / VENDETTA), derived views, wire encoding, sync digests.
+-- Event log (KILL / REMOVE / VENDETTA / PVP KILL), derived views, wire encoding, sync digests.
 -- The pure functions here run outside WoW too (see tests/core_test.lua).
 local _, ns = ...
 
@@ -6,7 +6,7 @@ ns.DEFAULTS = { flash = true, message = true, sound = true, announce = true, coo
 ns.EXPIRY = 14 * 86400   -- kills (and removals) older than this drop off the list
 ns.CLUSTER = 60          -- vendetta credits for one enemy within this many seconds are one kill
 ns.events = {}      -- current guild's log: id -> event
-ns.view = { rows = {}, byKey = {}, byName = {}, revengers = {} }
+ns.view = { rows = {}, byKey = {}, byName = {}, revengers = {}, ranking = {} }
 ns.listeners = {}   -- called after the view is rebuilt
 ns.onLoaded = {}    -- called once settings are loaded
 ns.onGuild = {}     -- called when the guild log is ready (login or guild change)
@@ -15,6 +15,7 @@ ns.onGuild = {}     -- called when the guild log is ready (login or guild change
 -- KILL:   K~t~victim~vlvl~vclass~zone~sub~map~x~y~enemy^enemy...   enemy = name,class,race,level,kb,guid
 -- REMOVE: R~t~enemyKey~by
 -- VENDETTA: V~t~enemyKey~enemyName~enemyClass~by~zone   (a guildie helped kill a listed enemy)
+-- PVP KILL: P~t~enemyKey~enemyName~enemyClass~by~zone   (a guildie got an honorable kill, listed or not)
 -- Enemies are identified by GUID (names are ambiguous on Forever); name is the fallback key.
 -- Ids are derived from content, never sent, so a peer can't forge a mismatching id.
 
@@ -32,6 +33,7 @@ function ns.KillId(victim, t) return "K:" .. victim .. ":" .. t end
 function ns.EnemyKey(x) return (x.g and x.g ~= "") and x.g or x.n end
 function ns.RemoveId(enemy, t) return "R:" .. enemy .. ":" .. t end
 function ns.VendettaId(enemy, by, t) return "V:" .. enemy .. ":" .. by .. ":" .. t end
+function ns.PvpKillId(enemy, by, t) return "P:" .. enemy .. ":" .. by .. ":" .. t end
 
 -- Vendettas are kept forever (they feed the revengers leaderboard).
 function ns.Expired(e, now) return e.k ~= "V" and e.t < now - ns.EXPIRY end
@@ -39,8 +41,8 @@ function ns.Expired(e, now) return e.k ~= "V" and e.t < now - ns.EXPIRY end
 function ns.Encode(e)
   if e.k == "R" then
     return table.concat({ "R", e.t, clean(e.en, 80), clean(e.by) }, "~")
-  elseif e.k == "V" then
-    return table.concat({ "V", e.t, clean(e.en, 80), clean(e.n), clean(e.c, 16), clean(e.by), clean(e.zone) }, "~")
+  elseif e.k == "V" or e.k == "P" then
+    return table.concat({ e.k, e.t, clean(e.en, 80), clean(e.n), clean(e.c, 16), clean(e.by), clean(e.zone) }, "~")
   end
   local en = {}
   for i, x in ipairs(e.en) do
@@ -66,8 +68,9 @@ function ns.Decode(s)
   if f[1] == "R" and #f == 4 and f[3] ~= "" then
     return { k = "R", t = t, en = f[3], by = f[4], id = ns.RemoveId(f[3], t) }
   end
-  if f[1] == "V" and #f == 7 and f[3] ~= "" and f[6] ~= "" then
-    return { k = "V", t = t, en = f[3], n = f[4], c = f[5], by = f[6], zone = f[7], id = ns.VendettaId(f[3], f[6], t) }
+  if (f[1] == "V" or f[1] == "P") and #f == 7 and f[3] ~= "" and f[6] ~= "" then
+    local id = (f[1] == "V" and ns.VendettaId or ns.PvpKillId)(f[3], f[6], t)
+    return { k = f[1], t = t, en = f[3], n = f[4], c = f[5], by = f[6], zone = f[7], id = id }
   end
   if f[1] ~= "K" or #f ~= 11 or f[3] == "" then return end
   local e = {
@@ -89,17 +92,41 @@ end
 -- Score: theirs = those kills; ours = vendetta kills on them since the latest REMOVE, where credits
 -- from several guildies within CLUSTER seconds count as one kill. Rows are ranked by theirs.
 -- Revengers: every vendetta credit ever, per guildie (not reset by removals or expiry).
+-- Ranking: per guildie over the last 14 days: honorable kills, vendetta credits, deaths to players.
 
 local function newest(a, b) return a.t > b.t end
+-- by time, then name: every client must agree on who came first (same-second credits are common)
+local function oldest(a, b)
+  if a.t ~= b.t then return a.t < b.t end
+  return a.by < b.by
+end
 
 function ns.BuildView(events, now)
   local cutoff = now - ns.EXPIRY
-  local removed, strikes, revByName, revengers = {}, {}, {}, {}
+  local removed, strikes, revByName, revengers, rankByName, ranking = {}, {}, {}, {}, {}, {}
+  local function rank(name)
+    local r = rankByName[name]
+    if not r then
+      r = { name = name, kills = 0, revenge = 0, deaths = 0, last = 0 }
+      rankByName[name] = r
+      ranking[#ranking + 1] = r
+    end
+    return r
+  end
   for _, e in pairs(events) do
     if e.k == "R" and e.t > (removed[e.en] or 0) then removed[e.en] = e.t end
   end
   local byKey, byName, rows = {}, {}, {}
   for _, e in pairs(events) do
+    if e.t > cutoff then
+      if e.k == "K" then rank(e.vic).deaths = rank(e.vic).deaths + 1
+      elseif e.k == "V" then rank(e.by).revenge = rank(e.by).revenge + 1
+      elseif e.k == "P" then
+        local r = rank(e.by)
+        r.kills = r.kills + 1
+        if e.t > r.last then r.last, r.lastEnemy, r.lastClass = e.t, e.n, e.c end
+      end
+    end
     if e.k == "K" and e.t > cutoff then
       for _, x in ipairs(e.en) do
         local key = ns.EnemyKey(x)
@@ -132,7 +159,7 @@ function ns.BuildView(events, now)
   for key, list in pairs(strikes) do
     local row = byKey[key]
     if row then
-      table.sort(list, function(a, b) return a.t < b.t end)
+      table.sort(list, oldest)
       local cluster
       for _, v in ipairs(list) do
         if v.t > (removed[key] or 0) then
@@ -175,7 +202,30 @@ function ns.BuildView(events, now)
     return a.name < b.name
   end)
   for i, r in ipairs(revengers) do r.rank = i end
-  return { rows = rows, byKey = byKey, byName = byName, revengers = revengers }
+  table.sort(ranking, function(a, b)
+    if a.kills ~= b.kills then return a.kills > b.kills end
+    if a.revenge ~= b.revenge then return a.revenge > b.revenge end
+    if a.deaths ~= b.deaths then return a.deaths < b.deaths end
+    return a.name < b.name
+  end)
+  for i, r in ipairs(ranking) do r.rank = i end
+  return { rows = rows, byKey = byKey, byName = byName, revengers = revengers, ranking = ranking }
+end
+
+-- Guildies credited with honorable kills on `key` in the last CLUSTER seconds, first credit first.
+function ns.Killers(events, key, now)
+  local list, names, seen = {}, {}, {}
+  for _, e in pairs(events) do
+    if e.k == "P" and e.en == key and e.t >= now - ns.CLUSTER then list[#list + 1] = e end
+  end
+  table.sort(list, oldest)
+  for _, e in ipairs(list) do
+    if not seen[e.by] then
+      seen[e.by] = true
+      names[#names + 1] = e.by
+    end
+  end
+  return names
 end
 
 -- Sync digests ------------------------------------------------------------------
@@ -185,6 +235,17 @@ end
 -- A unit's summary is count + hash of its sorted event ids.
 
 ns.RECENT_DAYS = 15
+
+-- Two logs are reconciled separately: "core" (KILL / REMOVE / VENDETTA, which 0.3.x also holds)
+-- and "kills" (PVP KILL, 0.4+ only). Keeping PVP KILLs out of the core digest lets 0.3.x and newer
+-- clients agree on the core log instead of resending kills that 0.3.x drops.
+function ns.Scope(events, kills)
+  local out = {}
+  for id, e in pairs(events) do
+    if (e.k == "P") == kills then out[id] = e end
+  end
+  return out
+end
 
 function ns.Hash(s)
   local h = 5381
