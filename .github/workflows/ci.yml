@@ -13,6 +13,7 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -yq luajit
       - run: luajit tests/core_test.lua
       - run: luajit tests/smoke_test.lua
+      - run: luajit tests/scenarios_test.lua
 
   version:
     name: VERSION bump

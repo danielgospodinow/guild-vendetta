@@ -39,7 +39,7 @@ jobs:
       - if: steps.version.outputs.new == 'true'
         run: sudo apt-get update -q && sudo apt-get install -yq luajit
       - if: steps.version.outputs.new == 'true'
-        run: luajit tests/core_test.lua && luajit tests/smoke_test.lua
+        run: luajit tests/core_test.lua && luajit tests/smoke_test.lua && luajit tests/scenarios_test.lua
       - if: steps.version.outputs.new == 'true'
         run: scripts/build-release.sh
       - if: steps.version.outputs.new == 'true'
