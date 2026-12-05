@@ -15,7 +15,8 @@ local function mock()
   })
 end
 
-local function client(first, second)
+-- `version`: a git tag to load the addon from instead of ROOT, to test against older clients
+local function client(first, second, version)
   local name = first
   local frames, timers, printed = {}, {}, {}
   local env = setmetatable({}, { __index = _G })
@@ -88,7 +89,14 @@ local function client(first, second)
   env.Minimap.GetWidth = function() return 140 end
   local ns = {}
   for _, f in ipairs(FILES) do
-    local chunk = assert(loadfile(ROOT .. "/" .. f))
+    local chunk
+    if version then
+      local git = io.popen("git show " .. version .. ":addon/GuildVendetta/" .. f)
+      chunk = assert(loadstring(git:read("*a"), f), "can't load " .. f .. " from " .. version .. " (fetch tags?)")
+      git:close()
+    else
+      chunk = assert(loadfile(ROOT .. "/" .. f))
+    end
     setfenv(chunk, env)
     chunk("GuildVendetta", ns)
   end
@@ -389,5 +397,59 @@ assert(classes["Jaina Proudmoore"] == "MAGE" and classes["Thrall Durotan"] == "W
 A.env.GetNumGuildMembers = function() return 0 end
 assert(A.ns.GuildieClasses()["Thrall Durotan"] == "WARRIOR", "class from kills")
 A.fire("GUILD_ROSTER_UPDATE")
+
+-- Mixed versions: a 0.3.1 guildie and two 0.4 guildies share KILL/REMOVE/VENDETTA both ways, while
+-- PVP KILLs (which 0.3.1 drops) sync only between the 0.4 clients, and nothing is resent afterwards.
+do
+  wire, now = {}, 9000
+  local old, n1, n2 = client("Old", "Timer", "v0.3.1"), client("New", "One"), client("New", "Two")
+  local all = { old, n1, n2 }
+  for _, c in ipairs(all) do
+    c.fire("ADDON_LOADED", "GuildVendetta"); c.fire("PLAYER_LOGIN"); c.clearTimers()
+    c.env.C_Timer.After = function(d, fn) if d < 200 then c.env.__timers(d, fn) end end -- no 4-min heartbeats
+  end
+  local t = 1763700000 + now
+  local G = { n = "Ganker Bad", g = "Player-1-G", c = "ROGUE", r = "Orc", l = 40, kb = true }
+  local k = { k = "K", t = t - 100, vic = "New One", vlvl = 30, vclass = "MAGE", zone = "Ashenvale", sub = "", en = { G } }
+  k.id = n1.ns.KillId(k.vic, k.t)
+  local v = { k = "V", t = t - 50, en = "Player-1-G", n = "Ganker Bad", c = "ROGUE", by = "Old Timer", zone = "Ashenvale" }
+  v.id = old.ns.VendettaId(v.en, v.by, v.t)
+  local p = { k = "P", t = t - 40, en = "Player-2-X", n = "Someone Else", c = "MAGE", by = "New One", zone = "Ashenvale" }
+  p.id = n1.ns.PvpKillId(p.en, p.by, p.t)
+  n1.ns.events[k.id], n1.ns.events[p.id], old.ns.events[v.id] = k, p, v
+  local sent = {}
+  local function run(steps)
+    for _ = 1, steps do
+      local msgs = wire; wire = {}
+      for _, m in ipairs(msgs) do
+        sent[#sent + 1] = m[2]:sub(1, 1) .. (m[2]:find("~", 1, true) and m[2]:sub(6, 6) or "")
+        for _, c in ipairs(all) do
+          if c.ns.Name(m[4]) ~= c.ns.Name(c.env.UnitName("player")) then c.fire("CHAT_MSG_ADDON", m[1], m[2], m[3], m[4]) end
+        end
+      end
+      for _, c in ipairs(all) do c.runTimers(true); c.env.__tick() end
+      now = now + 0.5
+    end
+  end
+  local function heartbeats() -- one at a time, as in-game (each is jittered over 4-6 min)
+    for _, c in ipairs(all) do
+      c.ns.Heartbeat()
+      run(60)
+    end
+  end
+  heartbeats(); heartbeats() -- the first round also tells everyone who's online
+  for _, c in ipairs(all) do
+    assert(c.ns.events[k.id] and c.ns.events[v.id], "core log reached every version")
+  end
+  assert(n2.ns.events[p.id] and not old.ns.events[p.id], "PVP KILLs reach 0.4 only")
+  local count = { EK = 0, EV = 0, EP = 0 }
+  for _, x in ipairs(sent) do count[x] = (count[x] or 0) + 1 end
+  assert(count.EK == 1 and count.EV == 1 and count.EP == 1,
+    string.format("each event once: KILL %d, VENDETTA %d, PVP KILL %d", count.EK, count.EV, count.EP))
+  sent = {}
+  heartbeats() -- in sync: a heartbeat round is only heartbeats
+  for _, x in ipairs(sent) do assert(x == "B" or x == "b", "in-sync heartbeat round sent " .. table.concat(sent, " ")) end
+  assert(#sent == 5, "3 core + 2 kill heartbeats, got " .. table.concat(sent, " "))
+end
 
 print("smoke: ok")

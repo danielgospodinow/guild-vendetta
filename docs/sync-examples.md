@@ -6,7 +6,7 @@ The cast: **Todor Zhivkoff**, **Jaina Proudmoore**, **Thrall Durotan**, **Sylvan
 
 ## Anatomy of a message
 
-All sync traffic is hidden addon messages on the `GUILD` channel with the prefix `GVND2` (`GVND` before 0.4). Every message starts with a 5-character header:
+All sync traffic is hidden addon messages on the `GUILD` channel with the prefix `GVND`. Every message starts with a 5-character header:
 
 ```
 E 02 1 1 K~1795289030~Todor Zhivkoff~...

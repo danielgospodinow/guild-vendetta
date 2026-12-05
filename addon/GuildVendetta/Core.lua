@@ -236,6 +236,17 @@ end
 
 ns.RECENT_DAYS = 15
 
+-- Two logs are reconciled separately: "core" (KILL / REMOVE / VENDETTA, which 0.3.x also holds)
+-- and "kills" (PVP KILL, 0.4+ only). Keeping PVP KILLs out of the core digest lets 0.3.x and newer
+-- clients agree on the core log instead of resending kills that 0.3.x drops.
+function ns.Scope(events, kills)
+  local out = {}
+  for id, e in pairs(events) do
+    if (e.k == "P") == kills then out[id] = e end
+  end
+  return out
+end
+
 function ns.Hash(s)
   local h = 5381
   for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end

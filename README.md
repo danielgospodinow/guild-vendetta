@@ -135,7 +135,7 @@ flowchart LR
 WoW gives addons their own message channel, `C_ChatInfo.SendAddonMessage(prefix, text, "GUILD")`. These messages:
 
 - are delivered to **every guildmate who is online** at that moment,
-- are **never shown in chat**, and only addons listening on the same prefix (`GVND2`) receive them,
+- are **never shown in chat**, and only addons listening on the same prefix (`GVND`) receive them,
 - are **not stored by the game**. Anyone offline simply doesn't get them, so each addon keeps its own copy of the list.
 
 Deadly Boss Mods, RCLootCouncil and other big addons sync data the same way.
@@ -263,7 +263,7 @@ With a 300-event log, a player who missed 2 events costs the simple protocol hun
 
 ### Message framing
 
-Every message is a hidden addon message: prefix `GVND2`, channel `GUILD`, at most 255 bytes. (0.3.x used `GVND`. The prefix changed with `PVP KILL` events, which 0.3.x would drop and then be offered again on every heartbeat, so old and new versions don't sync with each other.) It starts with a 5-character header, then the payload:
+Every message is a hidden addon message: prefix `GVND`, channel `GUILD`, at most 255 bytes. It starts with a 5-character header, then the payload:
 
 | Position | Meaning |
 |---|---|
@@ -283,6 +283,9 @@ A payload too long for one message is split into parts and reassembled by sender
 | `B` heartbeat | the log hash, in decimal | `2163612622` |
 | `H` digest | `unit:count:hash` for every unit, oldest first, joined by `;` | `m690:1:585697855;20777:1:2408568836;20778:3:2395705750` |
 | `I` id-sets | `unit:hash:fp,fp,…` for each listed unit, joined by <code>&#124;</code>. Hash `0` and no fingerprints means "I have nothing here, send all of it" | <code>20778:1900282881:1hj0ek,lmywsf&#124;20777:0:</code> |
+| `b` `h` `i` | the same as `B` `H` `I`, for the `PVP KILL` log (0.4+) | |
+
+**Two logs, one channel.** `B`/`H`/`I` reconcile the core log: `KILL`, `REMOVE` and `VENDETTA`. `b`/`h`/`i` reconcile `PVP KILL`s as a second log with its own hash, digest and id-sets. Both send their events as `E`. Version 0.3.x only knows `B`/`H`/`I`, ignores `b`/`h`/`i` and drops `PVP KILL` events, so it keeps syncing the vendetta list with newer guildmates. A single log would never match on a 0.3.x client, which would be offered the same kills again on every heartbeat.
 
 ### Events on the wire
 
@@ -317,13 +320,13 @@ Messages from your own character, or on any channel other than `GUILD`, are igno
 | `H` | compares unit by unit. Units only it has: it sends their events. Units it lacks or disagrees on: it lists its fingerprints for all of them in one `I` (empty for units it lacks). Both happen at its turn |
 | `I` | for each listed unit, sends its events whose fingerprints are missing from the list. If the list has fingerprints it doesn't have, it answers with its own `I` for those units. Both happen at its turn |
 
-Login and `/reload` send a heartbeat after 8 seconds. After that, each addon sends one every 4–6 minutes (random within that range), and skips it while it still has messages to send. `/gv sync` sends the digest directly.
+Each log has its own heartbeat (`B` and `b`); they're sent together. Login and `/reload` send them after 8 seconds. After that, each addon sends one every 4–6 minutes (random within that range), and skips it while it still has messages to send. `/gv sync` sends the digest directly.
 
 ### Taking turns
 
 Every answer (`H`, `I`, and events sent in reply) waits for the sender's turn:
 
-1. The addon lists every guildmate it has heard on the channel in the last 10 minutes, plus itself, minus the requester.
+1. The addon lists every guildmate it has heard on the channel in the last 10 minutes, plus itself, minus the requester. For `b`/`h`/`i`, only guildmates heard sending `b`/`h`/`i`, so 0.3.x guildmates don't take a turn they'd never answer.
 2. It scores each name as `hash(name .. "|" .. requester .. "|" .. request)`. The request is the message kind plus the hash of its payload, for example `B2088435702`. Every addon computes the same scores, so they agree on the order without talking.
 3. Sorted by score, place 0 answers after 0.5 s, and place *n* after 0.5 + 2*n* s, plus 0–0.3 s of jitter.
 4. An addon online for less than 6 minutes adds 4 s, because it may not have heard everyone yet.
@@ -342,7 +345,7 @@ Each addon sends at most one message part every 0.4 s, and live events jump the 
 ### Guarantees
 
 - **Convergence:** whenever two players are online together, a heartbeat (at most 4–6 minutes later) detects any difference and the exchange closes it. Every log converges to the union of all events anyone has seen. Order of arrival never matters.
-- **Cost:** in sync, one heartbeat. Out of sync, a digest, one or two id-set messages, and exactly the missing events. The cost doesn't grow with the number of guildmates online.
+- **Cost:** in sync, one heartbeat per log. Out of sync, a digest, one or two id-set messages, and exactly the missing events. The cost doesn't grow with the number of guildmates online.
 - **Loss:** an event is lost only if its client crashes in the moment between recording it and the broadcast reaching anyone. An event held only by offline players waits until one of them is online with someone else.
 
 ### Designs considered and not used
@@ -362,7 +365,7 @@ Each addon sends at most one message part every 0.4 s, and live events jump the 
 - **No combat log on WoW: Forever.** Forever blocks the combat log for addons, and trying to use it triggers *"blocked from an action only available to the Blizzard UI"*. Kills come from the **death recap** instead. The recap only covers the last few hits before death, so an enemy who hit you earlier in the fight may be missing.
 - **Kill credit is approximate.** Without the combat log, "everyone who damaged them" comes from the honorable-kill message or, for vendettas, the targeting fallback (see [Our kills and vendettas](#our-kills-and-vendettas)). Kills without honor, such as on players far below your level, aren't counted. `/gv status` shows how many honorable-kill messages the addon has read this session.
 - **An enemy you never saw may be split.** The honorable-kill message only names the enemy. If one guildie had them on screen and another didn't, their credits are filed under the character ID and the name respectively, so a group kill may be announced twice.
-- **0.4 doesn't sync with 0.3.x.** Guildmates need the same version to share the list (see [Message framing](#message-framing)).
+- **0.3.x guildmates don't see PvP kills.** They still share the vendetta list and Revengers with everyone, but kills and the Honor ranking need 0.4 or later.
 - **Enemies are matched by character ID**, not by name. Names are shown in full everywhere, because Forever characters have two-part names (for example *Todor Zhivkoff*).
 - **Only the victim's client can record the kill**, because only it has the death recap. Guildmates without the addon won't contribute kills.
 - **Pet kills aren't credited to the owner**, because the recap doesn't say who owns a pet.

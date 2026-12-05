@@ -1,5 +1,5 @@
 -- Guild sync over hidden GUILD addon messages.
---   E <event>     one KILL/REMOVE/VENDETTA: sent live, and during reconciliation
+--   E <event>     one KILL/REMOVE/VENDETTA/PVP KILL: sent live, and during reconciliation
 --   B <hash>      heartbeat: one hash of our whole digest. Sent 8 s after login or /reload, then
 --                 every 4-6 min. Guildies with the same hash stay silent.
 --   H <digest>    "my log, per unit: count + hash" (a unit is a recent day or an older 30-day
@@ -13,6 +13,9 @@
 --         all in one message (empty set = "send me all of it").
 --   I  -> receiver sends the events the I's sender lacks (E), and if the I lists events the
 --         receiver lacks, answers with its own id-sets for those units (I).
+-- B/H/I reconcile the core log (KILL/REMOVE/VENDETTA); b/h/i do the same for PVP KILLs, as a second,
+-- separate log. 0.3.x only knows B/H/I and ignores b/h/i, so it keeps syncing the core log with newer
+-- clients, while PVP KILLs (which it would drop) are only reconciled between 0.4+ clients.
 -- Guildies with identical logs would give identical answers, so they take turns: for each request,
 -- every addon sorts the guildies it has heard from (heartbeats keep this list fresh) by a hash of
 -- name + request, and answers after 0.5 s + 2 s per place in that order. The first answers; the rest
@@ -21,7 +24,7 @@
 -- Framing: kind(1) msgid(2) seq(1) total(1) chunk(<=245), base36 counters.
 local _, ns = ...
 
-local PREFIX = "GVND2" -- 2: PVP KILL events; 0.3.x clients would drop them and resync them forever
+local PREFIX = "GVND"
 local CHUNK = 245
 local TICK = 0.4      -- seconds between sends; the client throttles bursts anyway
 local B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -31,6 +34,7 @@ local partial = {}    -- sender..msgid -> { at, total, parts }
 local recent = {}     -- event id -> time seen on the channel
 local seen = {}       -- "H"/"I" answer key -> time an identical answer was seen on the channel
 local peers = {}      -- guildie name -> time we last heard from their addon
+local killPeers = {}  -- the same, for addons that speak b/h/i (0.4+)
 local loginAt = 0
 local msgid = 0
 local me
@@ -80,13 +84,17 @@ local function sendEvents(list, since)
   for _, e in ipairs(list) do queue[#queue + 1] = { event = e, since = since } end
 end
 
-local function digest()
+-- `kills`: true for the PVP KILL log, false for the core log. Lowercase kinds carry the PVP KILL log.
+local function log(kills) return ns.Scope(ns.events, kills) end
+local function kindOf(kind, kills) return kills and kind:lower() or kind end
+
+local function digest(kills)
   -- ponytail: capped to the newest units that fit 35 chunks; with 30-day blocks that's decades
-  local s = ns.EncodeDigest(ns.Buckets(ns.events, GetServerTime()))
+  local s = ns.EncodeDigest(ns.Buckets(log(kills), GetServerTime()))
   return #s > 35 * CHUNK and s:sub(-35 * CHUNK):gsub("^[^;]*;", "") or s
 end
 
-local function root() return tostring(ns.Hash(digest())) end
+local function root(kills) return tostring(ns.Hash(digest(kills))) end
 
 -- Queue an answer unless an identical one was seen on the channel since `asked`.
 local function answer(kind, key, text, asked)
@@ -95,21 +103,26 @@ local function answer(kind, key, text, asked)
   queue[#queue + 1] = { kind = kind, text = text }
 end
 
-local function offerIdSets(units, asked)
+local function offerIdSets(units, asked, kills)
   if #units == 0 then return end
-  local text = ns.EncodeIdSets(units, ns.events, GetServerTime())
-  answer("I", "I" .. ns.Hash(text), text, asked)
+  local kind = kindOf("I", kills)
+  local text = ns.EncodeIdSets(units, log(kills), GetServerTime())
+  answer(kind, kind .. ns.Hash(text), text, asked)
 end
 
-local function unitEvents(u) return ns.UnitEvents(ns.events, u, GetServerTime()) end
+local function unitEvents(u, kills) return ns.UnitEvents(log(kills), u, GetServerTime()) end
 
 function ns.RequestSync()
-  if ns.guildKey then queue[#queue + 1] = { kind = "H", text = digest() } end
+  if not ns.guildKey then return end
+  queue[#queue + 1] = { kind = "H", text = digest(false) }
+  queue[#queue + 1] = { kind = "h", text = digest(true) }
 end
 
 -- Skipped while we're still sending, so a busy reconciliation isn't interrupted by its own heartbeat.
 function ns.Heartbeat()
-  if ns.guildKey and #queue == 0 and #chunks == 0 then queue[#queue + 1] = { kind = "B", text = root() } end
+  if not ns.guildKey or #queue > 0 or #chunks > 0 then return end
+  queue[#queue + 1] = { kind = "B", text = root(false) }
+  queue[#queue + 1] = { kind = "b", text = root(true) }
 end
 
 local function scheduleHeartbeat()
@@ -120,9 +133,10 @@ local function scheduleHeartbeat()
 end
 
 -- Our turn to answer `request` from `requester`, as a delay. Everyone computes the same order.
-local function turn(requester, request)
+-- Only 0.4+ addons answer b/h/i, so 0.3.x guildies don't take a turn there.
+local function turn(requester, request, kills)
   local now, list = GetTime(), { me }
-  for name, at in pairs(peers) do
+  for name, at in pairs(kills and killPeers or peers) do
     if now - at < 600 and name ~= requester then list[#list + 1] = name end
   end
   local h = {}
@@ -140,10 +154,12 @@ local function turn(requester, request)
   return 0.5 + place * 2 + fresh + math.random() * 0.3
 end
 
-local function later(requester, request, fn) C_Timer.After(turn(requester, request), fn) end
+local function later(requester, request, kills, fn) C_Timer.After(turn(requester, request, kills), fn) end
 
 local function handle(kind, text, sender)
   local asked, requester, request = GetTime(), ns.Name(sender), kind .. ns.Hash(text)
+  local kills = kind ~= "E" and kind == kind:lower()
+  kind = kind:upper()
   if kind == "E" then
     local e = ns.Decode(text)
     if not e then return end
@@ -152,29 +168,30 @@ local function handle(kind, text, sender)
       ns.guildDB.lastSync = { t = time(), from = ns.Name(sender) } -- live news is announced in guild chat
     end
   elseif kind == "B" then
-    local mine = root()
+    local mine = root(kills)
     if text == mine then return end -- same log, nothing to do
-    later(requester, request, function() answer("H", "H" .. mine, digest(), asked) end)
+    local h = kindOf("H", kills)
+    later(requester, request, kills, function() answer(h, h .. mine, digest(kills), asked) end)
   elseif kind == "H" then
-    seen["H" .. tostring(ns.Hash(text))] = asked
-    local mineOnly, theirsOnly, differ = ns.DiffDigest(ns.Buckets(ns.events, GetServerTime()), ns.DecodeDigest(text))
-    later(requester, request, function()
+    seen[kindOf("H", kills) .. tostring(ns.Hash(text))] = asked
+    local mineOnly, theirsOnly, differ = ns.DiffDigest(ns.Buckets(log(kills), GetServerTime()), ns.DecodeDigest(text))
+    later(requester, request, kills, function()
       local list = {}
       for _, u in ipairs(mineOnly) do
-        for _, e in ipairs(unitEvents(u)) do list[#list + 1] = e end
+        for _, e in ipairs(unitEvents(u, kills)) do list[#list + 1] = e end
       end
       sendEvents(list, asked)
       for _, u in ipairs(theirsOnly) do differ[#differ + 1] = u end -- we list nothing: "send me all of it"
-      offerIdSets(differ, asked)
+      offerIdSets(differ, asked, kills)
     end)
   elseif kind == "I" then
     local sets = ns.DecodeIdSets(text)
     if not sets then return end
-    seen["I" .. ns.Hash(text)] = asked
+    seen[kindOf("I", kills) .. ns.Hash(text)] = asked
     local missing, lacking = {}, {}
     for _, s in ipairs(sets) do
       local have, iLack = {}, false
-      for _, e in ipairs(unitEvents(s.unit)) do
+      for _, e in ipairs(unitEvents(s.unit, kills)) do
         local short = ns.ShortId(e.id)
         have[short] = true
         if not s.set[short] then missing[#missing + 1] = e end
@@ -184,9 +201,9 @@ local function handle(kind, text, sender)
       end
       if iLack then lacking[#lacking + 1] = s.unit end
     end
-    later(requester, request, function()
+    later(requester, request, kills, function()
       sendEvents(missing, asked)
-      offerIdSets(lacking, asked)
+      offerIdSets(lacking, asked, kills)
     end)
   end
 end
@@ -195,6 +212,7 @@ local function onMessage(prefix, msg, channel, sender)
   if prefix ~= PREFIX or channel ~= "GUILD" or ns.Name(sender) == me or not ns.guildKey or #msg < 5 then return end
   peers[ns.Name(sender)] = GetTime()
   local kind, id, seq, total = msg:sub(1, 1), msg:sub(2, 3), unb36(msg:sub(4, 4)), unb36(msg:sub(5, 5))
+  if kind:find("^[bhi]$") then killPeers[ns.Name(sender)] = GetTime() end
   if seq < 1 or total < seq then return end
   if total == 1 then return handle(kind, msg:sub(6), sender) end
   local now, key = GetTime(), sender .. id
